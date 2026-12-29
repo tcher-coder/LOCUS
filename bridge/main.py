@@ -21,6 +21,7 @@ from telegram_out import (
     GALLERY_MAX
 )
 from archive import archive_post
+from sources import MAX_REQUEST_LEN, MAX_SOURCES, extract_urls, is_video_url, is_web_request, number_urls
 
 # Setup data dir and logging
 _DATA_DIR = os.getenv("LOCUS_DATA_DIR", os.path.dirname(os.path.abspath(__file__)))
@@ -115,6 +116,16 @@ def _save_session_map():
         logger.error(f"Error saving session_map: {e}")
 
 reply_session_map = _load_session_map()
+
+def session_entry(session_id: str, research: bool, doc: str = None) -> dict:
+    """Запись для reply_session_map. Сессия исследования помнит свой режим: в её контексте
+    лежат чужие страницы, поэтому и продолжать её можно только с теми же ограничениями."""
+    return {"id": session_id, "research": research, "doc": doc}
+
+TYPE_EMOJI = {"video": "📹", "article": "📄", "multi": "🧩", "research": "🔎"}
+
+def type_emoji_for(dtype: str) -> str:
+    return TYPE_EMOJI.get(dtype, "✍️")
 
 def get_token_info():
     """
@@ -357,6 +368,35 @@ def read_prompt_template(filename: str) -> str:
     with open(path, "r", encoding="utf-8") as f:
         return f.read()
 
+def build_multi_prompt(urls: list, frames: bool, instructions: str) -> str:
+    """Промпт на несколько источников в одном конспекте. Шаги работы с видео берутся
+    из ingest_video.md (между метками video-steps), чтобы не держать их в двух местах."""
+    videos = [u for u in urls if is_video_url(u)]
+    listing = "\n".join(f"{i}. [{'видео' if u in videos else 'сайт'}] {u}" for i, u in enumerate(urls, 1))
+    video_steps = ""
+    if videos:
+        m = re.search(r'<!-- video-steps:start -->\n(.*?)<!-- video-steps:end -->',
+                      read_prompt_template("ingest_video.md"), re.DOTALL)
+        if not m:
+            raise RuntimeError("В prompts/ingest_video.md нет меток video-steps")
+        video_steps = read_prompt_template("multi_video_steps.md").replace(
+            "{{VIDEO_STEPS}}", m.group(1).replace("{{URL}}", "<URL видео>"))
+    return (read_prompt_template("ingest_multi.md")
+            .replace("{{VIDEO_BLOCK}}", video_steps)
+            .replace("{{FRAMES_ENABLED}}", "True" if frames else "False")
+            .replace("{{FIRST_URL}}", urls[0])
+            .replace("{{SOURCES}}", listing)
+            .replace("{{INSTRUCTIONS}}", instructions or "none"))
+
+def build_research_prompt(topic: str, urls: list, doc: str = None) -> str:
+    return (read_prompt_template("research_web.md")
+            .replace("{{TODAY}}", date.today().isoformat())
+            .replace("{{OWNER_URLS}}", "\n".join(f"- {u}" for u in urls) or "нет")
+            .replace("{{CONTEXT_DOC}}", f"`{doc}` — владелец отвечает на этот конспект, сначала прочитайте его. Если он "
+                     "просит дополнить или исправить конспект, правьте этот файл через Edit и укажите его в RESULT; "
+                     "иначе создайте новый." if doc else "нет")
+            .replace("{{TOPIC}}", topic or "раскрыть тему материалов по ссылкам владельца"))
+
 def parse_yaml_front_matter(file_path: str) -> dict:
     if not os.path.exists(file_path):
         return {}
@@ -493,8 +533,24 @@ async def process_task(task: dict):
     
     # Handle Dialog resume
     resume_id = None
+    research = False        # поиск в интернете: урезанные инструменты, доверенные домены
+    own_doc = None
+    web_reply = False
+    timeout_sec = TASK_TIMEOUT_SEC
+    max_turns = 80
+    notes = []              # что владелец должен узнать вместе с результатом
+    urls, instructions = extract_urls(text_clean)
     if reply_to_id and reply_to_id in reply_session_map:
-        resume_id = reply_session_map[reply_to_id]
+        entry = reply_session_map[reply_to_id]
+        if isinstance(entry, dict):
+            resume_id, research, own_doc = entry["id"], entry["research"], entry.get("doc")
+        else:
+            resume_id = entry  # записи до появления режимов — просто id сессии
+        if not research and (cmd_name == "/research" or is_web_request(instructions, near="reply")):
+            # Искать в интернете — только в отдельной сессии без shell. Связь с конспектом,
+            # на который отвечают, сохраняется: новая сессия может его прочитать и дополнить.
+            resume_id = None
+            web_reply = True
         logger.info(f"Resuming session {resume_id} for message reply {reply_to_id}")
 
     prompt = ""
@@ -503,7 +559,7 @@ async def process_task(task: dict):
     
     if resume_id:
         # Standard follow-up
-        prompt = text_clean
+        prompt = re.sub(r'^/research\b\s*', '', text_clean, flags=re.IGNORECASE) or text_clean
     elif cmd_name == "/ask":
         is_ask_only = True
         question = text_clean[5:].strip()
@@ -580,7 +636,7 @@ async def process_task(task: dict):
             dtype = meta.get("type", "text")
             date_str = meta.get("date_ingested", file[:10])
             
-            type_emoji = "📹" if dtype == "video" else "📄" if dtype == "article" else "✍️"
+            type_emoji = type_emoji_for(dtype)
             text_lines.append(f"{idx+1}. {type_emoji} <code>{date_str}</code> · {title}")
             
             slug = file.replace(".md", "")
@@ -648,7 +704,7 @@ async def process_task(task: dict):
         keyboard = []
         text_lines = [f"🔍 <b>Результаты поиска по запросу '{query_words}':</b>\n"]
         for idx, item in enumerate(matched):
-            type_emoji = "📹" if item["type"] == "video" else "📄" if item["type"] == "article" else "✍️"
+            type_emoji = type_emoji_for(item["type"])
             snippet_str = f"\n   <i>\"{item['snippet']}\"</i>" if item["snippet"] else ""
             text_lines.append(f"{idx+1}. {type_emoji} <b>{item['title']}</b>{snippet_str}")
             
@@ -712,15 +768,18 @@ async def process_task(task: dict):
         await handle_backfill_cmd(chat_id, status_msg_id)
         return
 
-    elif is_command:
+    elif is_command and cmd_name != "/research":
         # Неизвестная команда (/start, /help, опечатки) — НЕ запускать агента
         help_text = (
             "🤖 <b>LOCUS</b> — агент «ссылка → знание».\n\n"
             "Пришли <b>ссылку</b> (статья/видео) или <b>текст</b> — получишь конспект, "
             "база знаний обновится автоматически.\n"
+            f"Несколько ссылок в одном сообщении (до {MAX_SOURCES}) — один общий конспект.\n"
+            "«Собери информацию по …» — поиск в интернете по доверенным сайтам.\n"
             "Флаги: <code>+deep</code> / <code>+d</code> (глубокий анализ), "
             "<code>+frames</code> / <code>+f</code> (кадры видео, свайп-галерея).\n\n"
             "<b>Команды:</b>\n"
+            "/research &lt;тема&gt; — собрать информацию в интернете\n"
             "/ask &lt;вопрос&gt; — вопрос к базе знаний\n"
             "/digest — последние изменения вики\n"
             "/archive [N] — последние документы\n"
@@ -739,23 +798,45 @@ async def process_task(task: dict):
     else:
         # Ingest flow (Article / Video / Text)
         cleanup_old_media_dirs()
-        urls = re.findall(r'(https?://\S+)', text_clean)
-        
-        if urls:
-            url = urls[0]
-            # Check if video
-            is_video = any(domain in url.lower() for domain in ["youtube.com", "youtu.be", "tiktok.com", "vimeo.com", "x.com"])
-            instructions = text_clean.replace(url, "").strip()
-            
-            if is_video:
+        if cmd_name == "/research":
+            instructions = re.sub(r'^/research\b\s*', '', instructions, flags=re.IGNORECASE)
+            if not instructions and not urls:
+                await edit_status_message(chat_id, status_msg_id, "❌ Напишите тему после /research.")
+                return
+            wants_web = True
+        else:
+            wants_web = web_reply or is_web_request(instructions, near="links" if urls else None)
+
+        if len(urls) > MAX_SOURCES and len(instructions) > MAX_REQUEST_LEN and not wants_web:
+            urls = []  # длинный текст с россыпью ссылок — материал сам по себе
+        if len(urls) > MAX_SOURCES:
+            await edit_status_message(chat_id, status_msg_id,
+                                      f"❌ В сообщении {len(urls)} ссылок, а за один раз можно до {MAX_SOURCES}. "
+                                      "Разбейте их на несколько сообщений.")
+            return
+
+        has_video = any(is_video_url(u) for u in urls)
+        if wants_web and has_video:
+            # Видео требует shell (yt-dlp), а поиск в интернете идёт строго без него
+            wants_web = False
+            notes.append("ℹ️ Обработаны только ссылки: поиск в интернете вместе с видео не запускается. "
+                         "Пришлите тему отдельным сообщением.")
+
+        if wants_web:
+            research = True
+            prompt = build_research_prompt(instructions, urls, own_doc)
+        elif len(urls) > 1:
+            prompt = build_multi_prompt(urls, frames_flag_set, number_urls(text_clean, urls) if instructions else "")
+            extra = len(urls) - 1
+            timeout_sec = min(TASK_TIMEOUT_SEC + extra * 600, max(TASK_TIMEOUT_SEC, 5400))
+            max_turns += extra * 20
+        elif urls:
+            if has_video:
                 template = read_prompt_template("ingest_video.md")
-                # +frames/+f уже вырезан из text_clean/instructions в parse_flags() выше —
-                # повторного .replace("+frames", ...) тут больше не нужно.
-                frames_enabled = "True" if frames_flag_set else "False"
-                prompt = template.replace("{{URL}}", url).replace("{{FRAMES_ENABLED}}", frames_enabled).replace("{{INSTRUCTIONS}}", instructions or "none")
+                template = template.replace("{{FRAMES_ENABLED}}", "True" if frames_flag_set else "False")
             else:
                 template = read_prompt_template("ingest_article.md")
-                prompt = template.replace("{{URL}}", url).replace("{{INSTRUCTIONS}}", instructions or "none")
+            prompt = template.replace("{{URL}}", urls[0]).replace("{{INSTRUCTIONS}}", instructions or "none")
         else:
             # Raw text
             template = read_prompt_template("ingest_text.md")
@@ -766,7 +847,9 @@ async def process_task(task: dict):
     full_output = ""
     status_emoji_map = {
         "started": "⏳ Инициализация...",
-        "reading": "📖 Читаю источник...",
+        "reading": "🔎 Ищу и читаю доверенные источники..." if research
+                   else "📖 Читаю источники..." if len(urls) > 1 and not resume_id
+                   else "📖 Читаю источник...",
         "conspecting": "✍️ Конспектирую...",
         "updating_wiki": "🗂️ Обновляю базу знаний...",
         "finished": "✅ Почти готово..."
@@ -780,8 +863,11 @@ async def process_task(task: dict):
 
         while retries >= 0:
             try:
-                async with asyncio.timeout(TASK_TIMEOUT_SEC):
-                    async for event in run_locus_agent(prompt, VAULT_DIR, effort, GROQ_API_KEY, resume_session_id=resume_id):
+                async with asyncio.timeout(timeout_sec):
+                    async for event in run_locus_agent(prompt, VAULT_DIR, effort, GROQ_API_KEY,
+                                                       resume_session_id=resume_id, research=research,
+                                                       owner_urls=tuple(urls), own_doc=own_doc,
+                                                       max_turns=max_turns):
                         if event["type"] == "status":
                             status_text = status_emoji_map.get(event["status"], "⏳ Обработка...")
                             await edit_status_message(chat_id, status_msg_id, status_text)
@@ -791,7 +877,7 @@ async def process_task(task: dict):
                             result_event = event
                             full_output = event["text"]
             except TimeoutError:
-                result_event = {"success": False, "error": f"Задача превысила таймаут {TASK_TIMEOUT_SEC // 60} мин и была прервана.", "text": full_output}
+                result_event = {"success": False, "error": f"Задача превысила таймаут {timeout_sec // 60} мин и была прервана.", "text": full_output}
                     
             if result_event and result_event["success"]:
                 success = True
@@ -823,6 +909,13 @@ async def process_task(task: dict):
         result_val = res_matches[-1] if res_matches else "NONE"
         summary_val = sum_matches[-1] if sum_matches else full_output[:300] + "..."
 
+        # Источники, которые не удалось прочитать (несколько ссылок в одном сообщении)
+        marker_failed = r'^[\s>*_`#-]*FAILED[\s*_`]*:\s*(.+)$'
+        failed = [m.strip('`*_ ') for m in re.findall(marker_failed, full_output, re.MULTILINE)]
+        failed = list(dict.fromkeys(failed))
+        if failed:
+            notes.append("⚠️ Не удалось обработать:\n" + "\n".join(f"• {f[:300]}" for f in failed))
+
         if not res_matches:
             # Диагностика: маркер не найден — сохраняем хвост ответа агента в лог
             logger.warning(f"RESULT marker not found. Agent output tail: {full_output[-600:]!r}")
@@ -830,7 +923,11 @@ async def process_task(task: dict):
         # Нормализация пути: агент может добавить префикс ./ или vault/
         if result_val != "NONE":
             result_val = re.sub(r'^(\./)+|^vault/', '', result_val)
-            if not os.path.exists(os.path.join(VAULT_DIR, result_val)):
+            # Доставляем только конспекты: путь пишет модель, и он может указать куда угодно
+            result_abs = os.path.realpath(os.path.join(VAULT_DIR, result_val))
+            is_digest = (result_abs.endswith(".md")
+                         and os.path.dirname(result_abs) == os.path.realpath(os.path.join(VAULT_DIR, "raw")))
+            if not os.path.exists(result_abs) or not (is_ask_only or is_digest):
                 logger.warning(f"RESULT file does not exist: {result_val}")
                 result_val = "NONE"
 
@@ -839,12 +936,13 @@ async def process_task(task: dict):
             await send_tg_api("editMessageText", {
                 "chat_id": chat_id,
                 "message_id": status_msg_id,
-                "text": f"ℹ️ <b>Уведомление агента:</b>\n\n{escape_html(summary_val)}",
+                "text": f"ℹ️ <b>Уведомление агента:</b>\n\n{escape_html(summary_val)}"
+                        + "".join(f"\n\n{escape_html(n)}" for n in notes),
                 "parse_mode": "HTML"
             })
             # If sitemap confirmation, save to map
             if captured_session_id:
-                reply_session_map[status_msg_id] = captured_session_id
+                reply_session_map[status_msg_id] = session_entry(captured_session_id, research, own_doc)
                 _save_session_map()
                 logger.info(f"Saved session ID {captured_session_id} for bot message {status_msg_id}")
             return
@@ -910,8 +1008,10 @@ async def process_task(task: dict):
                 try:
                     async with asyncio.timeout(TASK_TIMEOUT_SEC):
                         async for event in run_locus_agent(wiki_prompt, VAULT_DIR, effort, GROQ_API_KEY,
-                                                           resume_session_id=captured_session_id):
-                            if event["type"] == "session_id":
+                                                           resume_session_id=None if research else captured_session_id):
+                            # Исследование: вики обновляет чистая сессия по готовому конспекту —
+                            # чужие страницы из контекста не должны попасть к агенту с shell
+                            if event["type"] == "session_id" and not research:
                                 captured_session_id = event["session_id"]
                             elif event["type"] == "result":
                                 wiki_ok = event["success"]
@@ -927,9 +1027,9 @@ async def process_task(task: dict):
             # 5. Привязать сессию к статус-сообщению и всем частям выжимки —
             #    реплай на любое из них продолжит диалог с агентом
             if captured_session_id:
-                reply_session_map[status_msg_id] = captured_session_id
-                for mid in digest_msg_ids:
-                    reply_session_map[mid] = captured_session_id
+                entry = session_entry(captured_session_id, research, result_val)
+                for mid in [status_msg_id, *digest_msg_ids]:
+                    reply_session_map[mid] = entry
                 _save_session_map()
                 if not WIKI_ENABLED:
                     wiki_note = "память отключена"
@@ -939,7 +1039,8 @@ async def process_task(task: dict):
                     wiki_note = "⚠️ память НЕ обновлена (см. логи)"
                 await edit_status_message(chat_id, status_msg_id,
                                           f"✅ Готово: конспект доставлен, {wiki_note}. "
-                                          "Ответь реплаем на это сообщение, чтобы продолжить сессию.")
+                                          "Ответь реплаем на это сообщение, чтобы продолжить сессию."
+                                          + "".join(f"\n\n{n}" for n in notes))
             else:
                 # Delete status message
                 await send_tg_api("deleteMessage", {"chat_id": chat_id, "message_id": status_msg_id})
@@ -1046,6 +1147,7 @@ async def queue_worker():
 
 async def register_commands():
     commands = [
+        {"command": "research", "description": "Собрать информацию в интернете (ИИ)"},
         {"command": "ask", "description": "Задать вопрос по базе знаний (ИИ)"},
         {"command": "lint", "description": "Запустить гигиену базы знаний (ИИ)"},
         {"command": "archive", "description": "Показать последние конспекты (локально)"},

@@ -1,0 +1,61 @@
+# Доверенные домены веб-поиска (/research и «собери информацию по …»).
+# Домен разрешает и свои поддомены. Одна строка — один домен, # — комментарий.
+# Дополнить без правки кода: TRUSTED_DOMAINS_EXTRA=example.com,example.org в .env
+#
+# Нет в списке, потому что закрыты для поисковика Anthropic (весь запрос падает с ошибкой 400):
+# reuters.com, apnews.com, bbc.com, theguardian.com, ft.com, economist.com,
+# arstechnica.com, britannica.com, stackoverflow.com
+
+# Энциклопедии, наука, статистика
+wikipedia.org
+arxiv.org
+nature.com
+science.org
+pnas.org
+plos.org
+nih.gov
+cdc.gov
+who.int
+europa.eu
+un.org
+worldbank.org
+oecd.org
+ourworldindata.org
+nasa.gov
+nist.gov
+ieee.org
+acm.org
+mit.edu
+stanford.edu
+quantamagazine.org
+technologyreview.com
+
+# Разработка: официальная документация и репозитории
+github.com
+github.blog
+raw.githubusercontent.com
+developer.mozilla.org
+w3.org
+ietf.org
+python.org
+nodejs.org
+kubernetes.io
+docker.com
+postgresql.org
+learn.microsoft.com
+cloud.google.com
+aws.amazon.com
+docs.aws.amazon.com
+
+# ИИ
+anthropic.com
+claude.com
+openai.com
+ai.google.dev
+deepmind.google
+huggingface.co
+pytorch.org
+
+# Медиа
+bloomberg.com
+habr.com

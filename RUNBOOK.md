@@ -47,6 +47,14 @@ docker logs locus-bridge 2>&1 | grep "with model="
 ⚠️ `docker restart` НЕ перечитывает `.env`: переменные фиксируются при создании контейнера. После любой правки `.env` — `docker compose … up -d`.
 Опечатка в имени модели ломает все задачи агента (ошибка SDK вместо ответа) — после смены прогнать `python bridge/smoke.py` (он печатает `Model:` и берёт ту же настройку) либо отправить боту тестовую ссылку.
 
+## Поиск в интернете: доверенные сайты
+
+Список — `bridge/trusted_domains.txt`. Добавить домены без правки кода: `TRUSTED_DOMAINS_EXTRA=example.com,example.org` в `.env` и `docker compose … up -d`. Ограничения проверяет код (`bridge/web_guard.py`), отказы видны в логе: `docker logs locus-bridge 2>&1 | grep Blocked`.
+
+Часть сайтов закрыта для поисковика Anthropic, и один такой домен роняет весь поисковый запрос. Бот сам исключает его до перезапуска (`Search refused domains` в логе) — после этого удалите домен из списка.
+
+Тесты (без сети и лимитов): `python -m unittest discover tests`.
+
 ## Видео не обрабатывается
 
 Проверка, что скилл на месте и yt-dlp здоров (вывод без ошибок):

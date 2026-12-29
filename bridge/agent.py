@@ -4,13 +4,15 @@ import logging
 import asyncio
 from typing import AsyncIterator, Dict, Any
 
-from claude_agent_sdk import query, ClaudeAgentOptions
+from claude_agent_sdk import query, ClaudeAgentOptions, HookMatcher
 from claude_agent_sdk.types import (
     AssistantMessage,
     TextBlock,
     ToolUseBlock,
     ResultMessage
 )
+
+from web_guard import ToolGuard, RESEARCH_TOOLS
 
 logger = logging.getLogger("locus.agent")
 
@@ -28,10 +30,17 @@ async def run_locus_agent(
     vault_path: str,
     effort: str = "medium",
     groq_api_key: str = None,
-    resume_session_id: str = None
+    resume_session_id: str = None,
+    research: bool = False,
+    owner_urls: tuple = (),
+    own_doc: str = None,
+    max_turns: int = 80,  # запас на краулинг до 20 страниц
 ) -> AsyncIterator[Dict[str, Any]]:
     """
     Runs the Claude Agent SDK with the specified prompt, cwd, and effort.
+    research=True — поиск в интернете: без shell и скиллов, только доверенные домены
+    (см. web_guard.py). owner_urls — ссылки из сообщения владельца, own_doc — конспект,
+    созданный этой же сессией раньше (при продолжении диалога).
     Yields events:
       - {"type": "status", "status": "started" | "reading" | "conspecting" | "updating_wiki" | "finished"}
       - {"type": "chunk", "text": "..."}
@@ -44,20 +53,33 @@ async def run_locus_agent(
 
     # Configure options
     model = get_model()
-    options = ClaudeAgentOptions(
-        model=model,
-        allowed_tools=["Read", "Write", "Edit", "Bash", "WebFetch", "WebSearch", "Glob", "Grep", "Skill"],
-        permission_mode="bypassPermissions", # Run without manual confirmation prompts
-        # ВАЖНО: без setting_sources SDK работает герметично и НЕ подхватывает
-        # ни глобальный скилл /watch (user), ни vault/AGENTS.md (project).
-        setting_sources=["user", "project"],
-        cwd=vault_path,
-        max_turns=80,  # запас на краулинг до 20 страниц
-        effort=effort,
-        resume=resume_session_id
-    )
+    guard = ToolGuard(vault_path, research, owner_urls, own_doc)
+    hooks = {
+        "PreToolUse": [HookMatcher(matcher=None if research else "WebSearch", hooks=[guard.pre_tool_use])],
+        "PostToolUse": [HookMatcher(matcher="WebSearch", hooks=[guard.post_tool_use])],
+    }
+    common = dict(model=model, cwd=vault_path, max_turns=max_turns, effort=effort,
+                  resume=resume_session_id, hooks=hooks)
+    if research:
+        options = ClaudeAgentOptions(
+            tools=RESEARCH_TOOLS,  # остальных инструментов в сессии просто нет
+            allowed_tools=RESEARCH_TOOLS,
+            permission_mode="dontAsk",
+            setting_sources=[],
+            strict_mcp_config=True,
+            **common
+        )
+    else:
+        options = ClaudeAgentOptions(
+            allowed_tools=["Read", "Write", "Edit", "Bash", "WebFetch", "WebSearch", "Glob", "Grep", "Skill"],
+            permission_mode="bypassPermissions", # Run without manual confirmation prompts
+            # ВАЖНО: без setting_sources SDK работает герметично и НЕ подхватывает
+            # ни глобальный скилл /watch (user), ни vault/AGENTS.md (project).
+            setting_sources=["user", "project"],
+            **common
+        )
 
-    logger.info(f"Starting agent session in {vault_path} with model={model}, effort={effort}, resume={resume_session_id}")
+    logger.info(f"Starting agent session in {vault_path} with model={model}, effort={effort}, research={research}, resume={resume_session_id}")
     yield {"type": "status", "status": "started"}
 
     full_response_text = ""
@@ -100,7 +122,7 @@ async def run_locus_agent(
                             if "watch" in cmd or "yt-dlp" in cmd or "ffmpeg" in cmd:
                                 new_status = "reading"
                         elif tool_name in ["Write", "Edit"]:
-                            path = tool_input.get("path", "")
+                            path = tool_input.get("file_path", "").replace("\\", "/")
                             if "raw/" in path:
                                 new_status = "conspecting"
                             elif "wiki/" in path or "log.md" in path or "index.md" in path:
