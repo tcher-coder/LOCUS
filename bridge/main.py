@@ -37,6 +37,23 @@ logging.basicConfig(
 )
 logger = logging.getLogger("locus.main")
 
+
+class SecretRedactingFormatter(logging.Formatter):
+    """Вырезает токен бота из готовой строки лога, включая трейсбеки.
+
+    Токен — часть URL Bot API, поэтому попадает в любой лог, где есть адрес запроса.
+    """
+    _TOKEN_RE = re.compile(r'\d{6,}:[A-Za-z0-9_-]{30,}')
+
+    def format(self, record: logging.LogRecord) -> str:
+        return self._TOKEN_RE.sub("<BOT_TOKEN>", super().format(record))
+
+
+for _handler in logging.getLogger().handlers:
+    _handler.setFormatter(SecretRedactingFormatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+# httpx на INFO пишет полный URL каждого запроса (long polling — каждые 30 секунд)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
 # Load environment
 env_path = os.path.join(os.path.dirname(__file__), ".env")
 load_dotenv(env_path)
