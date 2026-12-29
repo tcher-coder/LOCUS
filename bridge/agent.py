@@ -14,7 +14,7 @@ from claude_agent_sdk.types import (
 
 logger = logging.getLogger("locus.agent")
 
-DEFAULT_MODEL = "claude-sonnet-5-5"
+DEFAULT_MODEL = "claude-sonnet-5-6"
 
 
 def get_model() -> str:
@@ -26,7 +26,7 @@ def get_model() -> str:
 async def run_locus_agent(
     prompt: str,
     vault_path: str,
-    effort: str = "low",
+    effort: str = "medium",
     groq_api_key: str = None,
     resume_session_id: str = None
 ) -> AsyncIterator[Dict[str, Any]]:

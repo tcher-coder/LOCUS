@@ -54,7 +54,7 @@ async def test_sdk():
             model=get_model(),
             allowed_tools=["Read"],
             max_turns=2,
-            effort="low"
+            effort="medium"
         )
         print(f"Model: {get_model()}")
         print("Sending simple 'respond OK' query to agent...")

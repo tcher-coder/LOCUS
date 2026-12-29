@@ -472,7 +472,7 @@ async def process_task(task: dict):
     is_deep = "deep" in flags
     frames_flag_set = "frames" in flags
 
-    effort = "medium" if is_deep else "low"
+    effort = "high" if is_deep else "medium"
     
     # Handle Dialog resume
     resume_id = None

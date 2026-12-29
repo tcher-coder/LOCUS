@@ -4,7 +4,7 @@
 
 ## Что это
 
-Telegram-бот → Claude Agent SDK (подписка, модель по умолчанию `claude-sonnet-5-5`, см. «Модель агента») → конспект в `vault/raw/` + обновление LLM-вики (`vault/wiki/`) → ответ файлом в чат. Один контейнер, long polling, портов и ingress нет.
+Telegram-бот → Claude Agent SDK (подписка, модель по умолчанию `claude-sonnet-5-6`, см. «Модель агента») → конспект в `vault/raw/` + обновление LLM-вики (`vault/wiki/`) → ответ файлом в чат. Один контейнер, long polling, портов и ingress нет.
 
 ## Деплой / обновление
 
@@ -36,10 +36,10 @@ docker restart locus-bridge                # перезапуск (offset оче
 
 ## Модель агента
 
-По умолчанию — `claude-sonnet-5-5` (константа `DEFAULT_MODEL` в `bridge/agent.py`). Переопределяется переменной `LOCUS_MODEL` в `.env`, код трогать не нужно. Читается при каждом запуске задачи; активная модель пишется в лог (`Starting agent session … with model=…`).
+По умолчанию — `claude-sonnet-5-6` (константа `DEFAULT_MODEL` в `bridge/agent.py`). Переопределяется переменной `LOCUS_MODEL` в `.env`, код трогать не нужно. Читается при каждом запуске задачи; активная модель пишется в лог (`Starting agent session … with model=…`).
 
 ```bash
-echo 'LOCUS_MODEL=claude-sonnet-5-5' >> .env      # или другая модель; пусто/нет строки = DEFAULT_MODEL
+echo 'LOCUS_MODEL=claude-sonnet-5-6' >> .env      # или другая модель; пусто/нет строки = DEFAULT_MODEL
 docker compose -f docker-compose.server.yml up -d  # пересоздаёт контейнер с новым env
 docker logs locus-bridge 2>&1 | grep "with model="
 ```
